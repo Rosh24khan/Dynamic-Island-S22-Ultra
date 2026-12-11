@@ -3,6 +3,7 @@ package com.roshankhan.dynamicisland
 import android.content.ComponentName
 import android.content.Intent
 import android.media.session.MediaController
+import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -17,27 +18,47 @@ class MediaSessionListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) { refreshController() }
     override fun onNotificationRemoved(sbn: StatusBarNotification?) { refreshController() }
-    override fun onListenerDisconnected() { releaseController(); super.onListenerDisconnected() }
+    override fun onListenerDisconnected() {
+        releaseController()
+        super.onListenerDisconnected()
+    }
 
     private fun refreshController() {
         try {
-            val controllers = activeSessions(ComponentName(this, MediaSessionListener::class.java))
-            val selected = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-                ?: controllers.firstOrNull { it.metadata != null }
+            // Active sessions are exposed by MediaSessionManager, not NotificationListenerService.
+            val sessionManager = getSystemService(MediaSessionManager::class.java)
+            val controllers: List<MediaController> =
+                sessionManager.getActiveSessions(ComponentName(this, MediaSessionListener::class.java))
+            val selected: MediaController? =
+                controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                    ?: controllers.firstOrNull { it.metadata != null }
+
             if (selected?.sessionToken != activeController?.sessionToken) {
                 releaseController()
                 activeController = selected
-                selected?.let { controller ->
-                    controllerCallback = object : MediaController.Callback() {
-                        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) { publish(controller) }
-                        override fun onPlaybackStateChanged(state: PlaybackState?) { publish(controller) }
-                        override fun onSessionDestroyed() { refreshController() }
+                if (selected != null) {
+                    val callback = object : MediaController.Callback() {
+                        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) {
+                            publish(selected)
+                        }
+                        override fun onPlaybackStateChanged(state: PlaybackState?) {
+                            publish(selected)
+                        }
+                        override fun onSessionDestroyed() {
+                            refreshController()
+                        }
                     }
-                    controller.registerCallback(controllerCallback!!)
+                    controllerCallback = callback
+                    selected.registerCallback(callback)
                 }
             }
-            activeController?.let { publish(it) } ?: publish(null)
-        } catch (_: SecurityException) { publish(null) }
+            val current = activeController
+            if (current != null) publish(current) else publish(null)
+        } catch (_: SecurityException) {
+            publish(null)
+        } catch (_: IllegalStateException) {
+            publish(null)
+        }
     }
 
     private fun publish(controller: MediaController?) {
@@ -49,7 +70,11 @@ class MediaSessionListener : NotificationListenerService() {
     }
 
     private fun releaseController() {
-        try { if (controllerCallback != null) activeController?.unregisterCallback(controllerCallback!!) } catch (_: Exception) {}
+        val callback = controllerCallback
+        val controller = activeController
+        if (callback != null && controller != null) {
+            try { controller.unregisterCallback(callback) } catch (_: Exception) {}
+        }
         controllerCallback = null
         activeController = null
     }
@@ -66,9 +91,12 @@ class MediaSessionListener : NotificationListenerService() {
             private set
 
         fun playPause() {
-            val c = activeController ?: return
-            val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
-            if (playing) c.transportControls.pause() else c.transportControls.play()
+            val controller = activeController ?: return
+            if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                controller.transportControls.pause()
+            } else {
+                controller.transportControls.play()
+            }
         }
         fun skipNext() { activeController?.transportControls?.skipToNext() }
         fun skipPrevious() { activeController?.transportControls?.skipToPrevious() }
