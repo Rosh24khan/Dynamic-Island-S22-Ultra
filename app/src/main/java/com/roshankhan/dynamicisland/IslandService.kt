@@ -209,7 +209,7 @@ class IslandService : Service() {
         params.y = if (expanded) dp(6) else dp(6)
         try { wm.updateViewLayout(island, params) } catch (_: Exception) {}
         island?.animate()?.scaleX(if (expanded) 1f else 0.98f)?.scaleY(if (expanded) 1f else 0.98f)
-            ?.setDuration(220)?.setInterpolator(android.view.animation.FastOutSlowInInterpolator())?.start()
+            ?.setDuration(220)?.setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())?.start()
         if (expanded) {
             hideTask?.let { handler.removeCallbacks(it) }
         }
