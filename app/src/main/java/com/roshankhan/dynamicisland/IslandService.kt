@@ -169,7 +169,7 @@ class IslandService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(30)
+            y = dp(6)
         }
         wm.addView(panel, params)
         island = panel
@@ -206,7 +206,7 @@ class IslandService : Service() {
         updateCompactPill(mediaActive)
         val params = island?.layoutParams as? WindowManager.LayoutParams ?: return
         params.width = if (expanded) dp(320) else dp(if (torchOn && mediaActive) 190 else 150)
-        params.y = if (expanded) dp(34) else dp(30)
+        params.y = if (expanded) dp(6) else dp(6)
         try { wm.updateViewLayout(island, params) } catch (_: Exception) {}
         island?.animate()?.scaleX(if (expanded) 1f else 0.98f)?.scaleY(if (expanded) 1f else 0.98f)
             ?.setDuration(220)?.setInterpolator(android.view.animation.FastOutSlowInInterpolator())?.start()
