@@ -40,16 +40,22 @@ class IslandService : Service() {
     private var strengthLabel: TextView? = null
     private var seekBar: SeekBar? = null
     private var powerButton: Button? = null
+    private var trackLabel: TextView? = null
+    private var playButton: Button? = null
     private var pendingStrength: Runnable? = null
+    private val mediaReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) { refreshMedia() }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
         createChannel()
         startForeground(NOTIFICATION_ID, foregroundNotification())
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         cameraManager = getSystemService(CAMERA_SERVICE) as CameraManager
         discoverFlash()
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(mediaReceiver, android.content.IntentFilter(MediaSessionListener.ACTION_MEDIA_CHANGED), RECEIVER_NOT_EXPORTED)
+        else @Suppress("DEPRECATION") registerReceiver(mediaReceiver, android.content.IntentFilter(MediaSessionListener.ACTION_MEDIA_CHANGED))
         showIsland()
     }
 
@@ -114,6 +120,20 @@ class IslandService : Service() {
         }
         controls.addView(strengthLabel, matchWidth())
         if (Build.VERSION.SDK_INT < 33 || maxStrength <= 1) strengthLabel?.text = "This device supports torch on/off only"
+
+        val separator = TextView(this).apply { text = "MUSIC"; setTextColor(0xFF8F8F98.toInt()); textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(12), 0, dp(4)) }
+        controls.addView(separator, matchWidth())
+        trackLabel = TextView(this).apply {
+            text = "No music playing"; setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
+            maxLines = 2; setPadding(dp(4), dp(4), dp(4), dp(6))
+        }
+        controls.addView(trackLabel, matchWidth())
+        val mediaRow = LinearLayout(this).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL }
+        mediaRow.addView(controlButton("|◀") { MediaSessionListener.skipPrevious() }, LinearLayout.LayoutParams(dp(64), dp(44)))
+        playButton = controlButton("▶") { MediaSessionListener.playPause() }
+        mediaRow.addView(playButton, LinearLayout.LayoutParams(dp(76), dp(44)))
+        mediaRow.addView(controlButton("▶|") { MediaSessionListener.skipNext() }, LinearLayout.LayoutParams(dp(64), dp(44)))
+        controls.addView(mediaRow)
         panel.addView(controls)
         panel.tag = controls
         val params = WindowManager.LayoutParams(
@@ -124,6 +144,14 @@ class IslandService : Service() {
         windowManager.addView(panel, params)
         islandView = panel
         setExpanded(false)
+        refreshMedia()
+    }
+
+    private fun refreshMedia() {
+        val title = MediaSessionListener.trackTitle
+        val artist = MediaSessionListener.trackArtist
+        trackLabel?.text = if (title.isNullOrBlank()) "No music playing • Start YouTube Music" else if (artist.isNullOrBlank()) title else "$title\n$artist"
+        playButton?.text = if (MediaSessionListener.isPlaying) "Ⅱ" else "▶"
     }
 
     private fun setExpanded(value: Boolean) {
@@ -143,15 +171,11 @@ class IslandService : Service() {
             strengthLabel?.text = "Grant camera permission in the app first"; return
         }
         try {
-            if (torchOn) {
-                cameraManager.setTorchMode(cameraId!!, false)
-                torchOn = false
-            } else turnTorchOn()
+            if (torchOn) { cameraManager.setTorchMode(cameraId!!, false); torchOn = false }
+            else turnTorchOn()
             powerButton?.text = if (torchOn) "Turn flashlight OFF" else "Turn flashlight ON"
             label?.text = headerText()
-        } catch (error: Exception) {
-            strengthLabel?.text = "Flashlight unavailable: ${error.javaClass.simpleName}"
-        }
+        } catch (error: Exception) { strengthLabel?.text = "Flashlight unavailable: ${error.javaClass.simpleName}" }
     }
 
     private fun turnTorchOn() {
@@ -191,7 +215,7 @@ class IslandService : Service() {
     }
 
     private fun controlButton(textValue: String, action: () -> Unit) = Button(this).apply {
-        text = textValue; textSize = 20f; isAllCaps = false; setPadding(0, 0, 0, 0); setOnClickListener { action() }
+        text = textValue; textSize = 18f; isAllCaps = false; setPadding(0, 0, 0, 0); setOnClickListener { action() }
     }
     private fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
     private fun matchWidth() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -199,27 +223,27 @@ class IslandService : Service() {
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "Flashlight Island", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "Dynamic Island", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
     private fun foregroundNotification(): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
-        return builder.setContentTitle("Flashlight Island is active").setContentText("Tap the island to adjust flashlight strength.")
-            .setSmallIcon(android.R.drawable.ic_menu_camera).setOngoing(true).build()
+        return builder.setContentTitle("Dynamic Island is active").setContentText("Flashlight and music controls are ready.")
+            .setSmallIcon(android.R.drawable.ic_media_play).setOngoing(true).build()
     }
 
     override fun onDestroy() {
         pendingStrength?.let { handler.removeCallbacks(it) }
+        try { unregisterReceiver(mediaReceiver) } catch (_: Exception) {}
         if (torchOn && cameraId != null) try { cameraManager.setTorchMode(cameraId!!, false) } catch (_: Exception) {}
         islandView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
-        islandView = null; instance = null; super.onDestroy()
+        islandView = null; super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        private const val CHANNEL_ID = "flashlight_island_service"
+        private const val CHANNEL_ID = "dynamic_island_service"
         private const val NOTIFICATION_ID = 1001
-        @Volatile private var instance: IslandService? = null
     }
 }

@@ -26,10 +26,10 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFFF5F5F7.toInt())
         }
         root.addView(TextView(this).apply {
-            text = "Flashlight Island"; textSize = 27f; setTextColor(0xFF111111.toInt()); gravity = Gravity.CENTER
+            text = "Dynamic Island"; textSize = 27f; setTextColor(0xFF111111.toInt()); gravity = Gravity.CENTER
         }, matchWidth())
         root.addView(TextView(this).apply {
-            text = "Control your Galaxy S22 Ultra torch from a smooth Dynamic Island slider."
+            text = "Flashlight controls and YouTube Music playback in a floating island."
             textSize = 15f; setTextColor(0xFF555555.toInt()); gravity = Gravity.CENTER; setPadding(0, 16, 0, 24)
         }, matchWidth())
         status = TextView(this).apply {
@@ -39,10 +39,11 @@ class MainActivity : Activity() {
         root.addView(actionButton("Grant display-over-other-apps access") {
             if (!Settings.canDrawOverlays(this)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         })
-        root.addView(actionButton("Start Flashlight Island") { requestAndStart() })
-        root.addView(actionButton("Stop Flashlight Island") { stopService(Intent(this, IslandService::class.java)) })
+        root.addView(actionButton("Grant music notification access") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
+        root.addView(actionButton("Start Dynamic Island") { requestAndStart() })
+        root.addView(actionButton("Stop Dynamic Island") { stopService(Intent(this, IslandService::class.java)) })
         root.addView(TextView(this).apply {
-            text = "Variable torch strength is supported on Android 13+ devices with adjustable flash hardware. Older or unsupported devices provide ON/OFF only. Camera permission is used only to control the rear LED flash."
+            text = "For YouTube Music: enable Dynamic Island under Notification access, start playback in YouTube Music, then expand the island. Media controls use Android's active media session; no audio is recorded or streamed by this app. Torch intensity depends on device support."
             textSize = 12f; setTextColor(0xFF666666.toInt()); setPadding(0, 24, 0, 0)
         }, matchWidth())
         setContentView(root)
@@ -76,7 +77,8 @@ class MainActivity : Activity() {
     private fun permissionSummary(): String {
         val overlay = if (Settings.canDrawOverlays(this)) "Granted" else "Not granted"
         val camera = if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) "Granted" else "Not granted"
-        return "Overlay permission: " + overlay + "\nCamera permission: " + camera
+        val listener = if (Settings.Secure.getString(contentResolver, "enabled_notification_listeners")?.contains(packageName) == true) "Granted" else "Not granted"
+        return "Overlay permission: $overlay\nCamera permission: $camera\nMusic notification access: $listener"
     }
     companion object { private const val CAMERA_PERMISSION_REQUEST = 410 }
 }
