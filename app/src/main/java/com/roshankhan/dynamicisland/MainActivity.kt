@@ -15,6 +15,7 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private var torchRequested = false
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); render() }
     override fun onResume() { super.onResume(); if (::status.isInitialized) status.text = permissionSummary() }
 
@@ -29,7 +30,7 @@ class MainActivity : Activity() {
             text = "Dynamic Island"; textSize = 27f; setTextColor(0xFF111111.toInt()); gravity = Gravity.CENTER
         }, matchWidth())
         root.addView(TextView(this).apply {
-            text = "Flashlight controls and YouTube Music playback in a floating island."
+            text = "A compact island that appears only while the flashlight or music is active."
             textSize = 15f; setTextColor(0xFF555555.toInt()); gravity = Gravity.CENTER; setPadding(0, 16, 0, 24)
         }, matchWidth())
         status = TextView(this).apply {
@@ -40,10 +41,13 @@ class MainActivity : Activity() {
             if (!Settings.canDrawOverlays(this)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         })
         root.addView(actionButton("Grant music notification access") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
-        root.addView(actionButton("Start Dynamic Island") { requestAndStart() })
-        root.addView(actionButton("Stop Dynamic Island") { stopService(Intent(this, IslandService::class.java)) })
+        root.addView(actionButton("Turn flashlight ON") { torchRequested = true; requestAndStart() })
+        root.addView(actionButton("Start music island service") { torchRequested = false; requestAndStart() })
+        root.addView(actionButton("Turn flashlight OFF / Stop service") {
+            stopService(Intent(this, IslandService::class.java))
+        })
         root.addView(TextView(this).apply {
-            text = "For YouTube Music: enable Dynamic Island under Notification access, start playback in YouTube Music, then expand the island. Media controls use Android's active media session; no audio is recorded or streamed by this app. Torch intensity depends on device support."
+            text = "For music, enable Dynamic Island under Notification access and play audio in YouTube Music. The island appears while playback is active. Flashlight intensity depends on hardware support."
             textSize = 12f; setTextColor(0xFF666666.toInt()); setPadding(0, 24, 0, 0)
         }, matchWidth())
         setContentView(root)
@@ -55,21 +59,22 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        if (torchRequested && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
             return
         }
-        startIslandService()
+        startIslandService(torchRequested)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == CAMERA_PERMISSION_REQUEST && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startIslandService()
+        if (requestCode == CAMERA_PERMISSION_REQUEST && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startIslandService(true)
         else if (requestCode == CAMERA_PERMISSION_REQUEST) status.text = "Camera permission is required to control the flashlight."
     }
 
-    private fun startIslandService() {
+    private fun startIslandService(turnTorchOn: Boolean) {
         val intent = Intent(this, IslandService::class.java)
+        if (turnTorchOn) intent.action = IslandService.ACTION_TORCH_ON
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
     }
     private fun actionButton(label: String, action: () -> Unit) = Button(this).apply { text = label; isAllCaps = false; setOnClickListener { action() } }
