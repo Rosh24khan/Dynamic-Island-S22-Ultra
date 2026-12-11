@@ -1,78 +1,225 @@
 package com.roshankhan.dynamicisland
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 
 class IslandService : Service() {
     private lateinit var windowManager: WindowManager
+    private lateinit var cameraManager: CameraManager
+    private val handler = Handler(Looper.getMainLooper())
     private var islandView: LinearLayout? = null
     private var expanded = false
-    private lateinit var label: TextView
+    private var torchOn = false
+    private var cameraId: String? = null
+    private var maxStrength = 1
+    private var strengthPercent = 100
+    private var label: TextView? = null
+    private var strengthLabel: TextView? = null
+    private var seekBar: SeekBar? = null
+    private var powerButton: Button? = null
+    private var pendingStrength: Runnable? = null
+
     override fun onCreate() {
-        super.onCreate(); instance = this; createChannel(); startForeground(NOTIFICATION_ID, foregroundNotification())
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager; showIsland()
+        super.onCreate()
+        instance = this
+        createChannel()
+        startForeground(NOTIFICATION_ID, foregroundNotification())
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        cameraManager = getSystemService(CAMERA_SERVICE) as CameraManager
+        discoverFlash()
+        showIsland()
     }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    private fun discoverFlash() {
+        try {
+            cameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (Build.VERSION.SDK_INT >= 33 && cameraId != null) {
+                val maximum = cameraManager.getCameraCharacteristics(cameraId!!).get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL)
+                maxStrength = (maximum ?: 1).coerceAtLeast(1)
+            }
+        } catch (_: Exception) { cameraId = null; maxStrength = 1 }
+    }
+
     private fun showIsland() {
         if (islandView != null) return
-        label = TextView(this).apply { text = currentLabel(); setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(22), dp(9), dp(22), dp(9)) }
-        val container = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = dp(28).toFloat() }
-            addView(label)
-            setOnClickListener {
-                expanded = !expanded
-                label.text = if (expanded) "Dynamic Island  •  Battery " + batteryPercent() + "%\n" + NotificationAccessService.latestText.ifBlank { "No recent notification" } else currentLabel()
-                label.setPadding(dp(22), dp(if (expanded) 14 else 9), dp(22), dp(if (expanded) 14 else 9))
-            }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(9), dp(15), dp(11))
+            background = rounded(Color.BLACK, dp(27).toFloat())
+            elevation = dp(12).toFloat()
         }
-        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT
+        label = TextView(this).apply {
+            text = headerText()
+            setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; setPadding(dp(8), dp(5), dp(8), dp(5))
+            setOnClickListener { setExpanded(!expanded) }
+        }
+        panel.addView(label)
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(0, dp(8), 0, 0)
+        }
+        powerButton = Button(this).apply {
+            text = "Turn flashlight ON"; isAllCaps = false; setOnClickListener { toggleTorch() }
+        }
+        controls.addView(powerButton, matchWidth())
+        val valueRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        val minus = controlButton("−") { changeStrength(-10) }
+        val plus = controlButton("+") { changeStrength(10) }
+        seekBar = SeekBar(this).apply {
+            max = 100; progress = strengthPercent
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    strengthPercent = progress.coerceIn(1, 100)
+                    strengthLabel?.text = "Torch strength  $strengthPercent%"
+                    label?.text = headerText()
+                    if (fromUser && torchOn) queueStrengthUpdate()
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) { if (torchOn) applyStrength() }
+            })
+        }
+        valueRow.addView(minus, LinearLayout.LayoutParams(dp(42), dp(44)))
+        valueRow.addView(seekBar, LinearLayout.LayoutParams(0, dp(44), 1f))
+        valueRow.addView(plus, LinearLayout.LayoutParams(dp(42), dp(44)))
+        controls.addView(valueRow)
+        strengthLabel = TextView(this).apply {
+            text = "Torch strength  $strengthPercent%"; setTextColor(0xFFBDBDBD.toInt()); textSize = 11f; gravity = Gravity.CENTER
+        }
+        controls.addView(strengthLabel, matchWidth())
+        if (Build.VERSION.SDK_INT < 33 || maxStrength <= 1) strengthLabel?.text = "This device supports torch on/off only"
+        panel.addView(controls)
+        panel.tag = controls
+        val params = WindowManager.LayoutParams(
+            dp(310), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(8) }
-        windowManager.addView(container, params); islandView = container
+        windowManager.addView(panel, params)
+        islandView = panel
+        setExpanded(false)
     }
-    private fun currentLabel(): String {
-        val note = NotificationAccessService.latestText
-        return if (note.isNotBlank()) "●  " + note.take(34) else "●  Dynamic Island  •  " + batteryPercent() + "%"
+
+    private fun setExpanded(value: Boolean) {
+        expanded = value
+        val controls = islandView?.tag as? View ?: return
+        controls.visibility = if (expanded) View.VISIBLE else View.GONE
+        label?.text = headerText()
+        val params = islandView?.layoutParams as? WindowManager.LayoutParams
+        if (params != null) try { windowManager.updateViewLayout(islandView, params) } catch (_: Exception) {}
     }
-    private fun batteryPercent(): Int {
-        val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = battery?.getIntExtra("level", -1) ?: -1
-        val scale = battery?.getIntExtra("scale", 100) ?: 100
-        return if (level >= 0 && scale > 0) level * 100 / scale else 0
+
+    private fun headerText(): String = if (torchOn) "●  FLASHLIGHT ON     $strengthPercent%" else "◉  FLASHLIGHT OFF     $strengthPercent%"
+
+    private fun toggleTorch() {
+        if (cameraId == null) { strengthLabel?.text = "No rear flash was detected"; return }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            strengthLabel?.text = "Grant camera permission in the app first"; return
+        }
+        try {
+            if (torchOn) {
+                cameraManager.setTorchMode(cameraId!!, false)
+                torchOn = false
+            } else turnTorchOn()
+            powerButton?.text = if (torchOn) "Turn flashlight OFF" else "Turn flashlight ON"
+            label?.text = headerText()
+        } catch (error: Exception) {
+            strengthLabel?.text = "Flashlight unavailable: ${error.javaClass.simpleName}"
+        }
     }
-    fun refreshNotification(text: String) { if (islandView != null && !expanded) label.text = if (text.isBlank()) currentLabel() else "●  " + text.take(34) }
+
+    private fun turnTorchOn() {
+        val id = cameraId ?: return
+        if (Build.VERSION.SDK_INT >= 33 && maxStrength > 1) {
+            val level = (1 + ((strengthPercent - 1) * (maxStrength - 1) / 99)).coerceIn(1, maxStrength)
+            cameraManager.turnOnTorchWithStrengthLevel(id, level)
+        } else cameraManager.setTorchMode(id, true)
+        torchOn = true
+    }
+
+    private fun changeStrength(delta: Int) {
+        strengthPercent = (strengthPercent + delta).coerceIn(1, 100)
+        seekBar?.progress = strengthPercent
+        strengthLabel?.text = "Torch strength  $strengthPercent%"
+        label?.text = headerText()
+        if (torchOn) applyStrength()
+    }
+
+    private fun queueStrengthUpdate() {
+        pendingStrength?.let { handler.removeCallbacks(it) }
+        val update = Runnable { applyStrength() }
+        pendingStrength = update
+        handler.postDelayed(update, 45L)
+    }
+
+    private fun applyStrength() {
+        if (!torchOn) return
+        val id = cameraId ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= 33 && maxStrength > 1) {
+                val level = (1 + ((strengthPercent - 1) * (maxStrength - 1) / 99)).coerceIn(1, maxStrength)
+                cameraManager.turnOnTorchWithStrengthLevel(id, level)
+            }
+        } catch (_: CameraAccessException) { strengthLabel?.text = "Could not change torch strength" }
+        catch (_: SecurityException) { strengthLabel?.text = "Camera permission is required" }
+    }
+
+    private fun controlButton(textValue: String, action: () -> Unit) = Button(this).apply {
+        text = textValue; textSize = 20f; isAllCaps = false; setPadding(0, 0, 0, 0); setOnClickListener { action() }
+    }
+    private fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
+    private fun matchWidth() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "Dynamic Island service", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "Flashlight Island", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
     private fun foregroundNotification(): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
-        return builder.setContentTitle("Dynamic Island is active").setContentText("Tap the island to expand notification details.")
-            .setSmallIcon(android.R.drawable.ic_dialog_info).setOngoing(true).build()
+        return builder.setContentTitle("Flashlight Island is active").setContentText("Tap the island to adjust flashlight strength.")
+            .setSmallIcon(android.R.drawable.ic_menu_camera).setOngoing(true).build()
     }
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    override fun onDestroy() { islandView?.let { windowManager.removeView(it) }; islandView = null; instance = null; super.onDestroy() }
+
+    override fun onDestroy() {
+        pendingStrength?.let { handler.removeCallbacks(it) }
+        if (torchOn && cameraId != null) try { cameraManager.setTorchMode(cameraId!!, false) } catch (_: Exception) {}
+        islandView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+        islandView = null; instance = null; super.onDestroy()
+    }
     override fun onBind(intent: Intent?): IBinder? = null
+
     companion object {
-        private const val CHANNEL_ID = "dynamic_island_service"
+        private const val CHANNEL_ID = "flashlight_island_service"
         private const val NOTIFICATION_ID = 1001
         @Volatile private var instance: IslandService? = null
-        fun updateNotification(text: String) { instance?.refreshNotification(text) }
     }
 }
